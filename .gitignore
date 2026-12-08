@@ -1,0 +1,5 @@
+# your API key
+.env
+# your saved lookups (chord charts from other sites, personal to you)
+lookups.json
+__pycache__/
