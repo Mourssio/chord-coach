@@ -1,5 +1,8 @@
 # your API key
 .env
-# your saved lookups (chord charts from other sites, personal to you)
+# your saved lookups and song library (chord charts from other sites, personal to you)
 lookups.json
+lookups.*.json
+songs.json
+songs.json.tmp
 __pycache__/

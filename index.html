@@ -100,6 +100,9 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
 .tog{display:inline-flex;align-items:center;gap:8px;font-size:14px;min-height:44px;padding:0 6px}
 .tog input{width:18px;height:18px;accent-color:var(--bad)}
 .note{font-size:14px;color:var(--soft);margin:0 0 12px}
+.note a{color:inherit}
+.note.gap{color:var(--ink)}
+.sec h4 .tag{margin-left:8px;padding:1px 7px;border:1px solid var(--line);border-radius:999px;font-weight:500;font-size:12px}
 .sec{margin-top:18px}
 .sec h4{margin:0 0 4px;font:600 14px Inter,sans-serif;color:var(--soft)}
 .ln{font:15px/1.4 'JetBrains Mono',monospace;white-space:pre;overflow-x:auto}
@@ -182,6 +185,9 @@ summary{cursor:pointer;font-weight:600;min-height:32px}
 
 <script>
 {
+// Code between the 'testable' comment markers has no page or audio dependencies;
+// tests/load_music.mjs loads exactly those parts so the tests run them in Node.
+/*<testable>*/
 /* ---------- music theory ---------- */
 const SH=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 const FL=['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
@@ -239,6 +245,7 @@ function voicing(c,flat){
  opts.sort((a,b)=>a.barre-b.barre);
  return opts[0]||null;
 }
+/*</testable>*/
 function diagram(v){
  if(!v)return '<svg viewBox="0 0 150 180"><text x="75" y="95" text-anchor="middle" fill="#bfae95" font-size="13">No diagram</text></svg>';
  const fr=v.frets.filter(f=>f>0),lo=fr.length?Math.min(...fr):1,hi=fr.length?Math.max(...fr):1;
@@ -256,6 +263,7 @@ function diagram(v){
  return s+'</svg>';
 }
 
+/*<testable>*/
 /* ---------- keyboard voicing: optional slash bass, right hand from the root up ---------- */
 function keyVoicing(c){
  if(!c)return null;
@@ -264,6 +272,7 @@ function keyVoicing(c){
  const rh=TYPES[c.type].map(iv=>r+iv).sort((a,b)=>a-b);
  return {bass,rh};
 }
+/*</testable>*/
 function keysDiagram(v,flat){
  const LO=48,HI=83,WK=[0,2,4,5,7,9,11],W=330/21,on=new Map();
  if(v){if(v.bass!=null)on.set(v.bass,'b');v.rh.forEach(m=>on.set(m,'r'))}
@@ -347,6 +356,7 @@ function strum(v,capo=0){
  v.frets.forEach((f,i)=>{if(f!=null)pluck(STR[i]+f+capo,t+k++*.028,.32)});
 }
 
+/*<testable>*/
 /* templates: chord tones plus their first harmonics (octave, fifth, third) */
 const HARM=[[0,1],[0,.6],[7,.45],[0,.3],[4,.2],[7,.15]];
 function template(c){
@@ -358,7 +368,7 @@ function template(c){
 const VOCAB=[];
 for(let r=0;r<12;r++)for(const ty of ['maj','min','7','m7','maj7','sus2','sus4','dim'])VOCAB.push({c:{root:r,type:ty,bass:null},t:template({root:r,type:ty,bass:null}),pen:TYPES[ty].length>3?.015:ty.startsWith('sus')||ty==='dim'?.01:0});
 function cos(a,b){let d=0,n=0;for(let i=0;i<12;i++){d+=a[i]*b[i];n+=a[i]*a[i]}return n?d/Math.sqrt(n):0}
-
+/*</testable>*/
 /* ---------- state ---------- */
 const S={songs:[],cur:null,idx:0,trans:0,capoAdj:0,auto:true,free:false,inst:'guitar'};
 try{if(localStorage.getItem('cc.inst')==='keys')S.inst='keys'}catch(e){}
@@ -420,6 +430,8 @@ function judge(now,dt,T){
 
 /* ---------- songs ---------- */
 const $=id=>document.getElementById(id);
+/*<testable>*/
+const okUrl=x=>!!x&&/^https?:\/\//i.test(x.url); // only real web links become clickable
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SEC=/^(intro|verse|chorus|pre-?chorus|bridge|outro|solo|interlude|hook|refrain|instrumental|tag|coda|ending|break|riff)\b[^:]*:?$/i;
 const isCh=t=>!!parseChord(t.replace(/^\(|\)$/g,''));
@@ -454,6 +466,7 @@ function parseChart(text){
 function fromLookup(r){
  return r.sections.map(s=>`[${s.name||'Section'}]\n`+(s.lines||[]).map(l=>String(l).trim().split(/\s+/).join('   ')).join('\n')).join('\n\n');
 }
+/*</testable>*/
 const SAMPLES=[
  {id:'s1',title:'House of the Rising Sun',artist:'Traditional',capo:0,notes:'Fingerpick or strum in 6/8. Public-domain folk song.',
   text:'[Verse]\nAm   C   D   F\nAm   C   E   E\nAm   C   D   F\nAm   E   Am  E'},
@@ -463,8 +476,40 @@ const SAMPLES=[
   text:'[Loop]\nG   D   Em   C\nG   D   Em   C'},
  {id:'s4',title:'12-bar blues in A',artist:'Practice',capo:0,notes:'Shuffle feel. One chord per bar.',
   text:'[12 bars]\nA7  A7  A7  A7\nD7  D7  A7  A7\nE7  D7  A7  E7'}];
+// The song library lives in songs.json next to server.py, so it survives a
+// browser reset and is the same in every browser. localStorage keeps a copy
+// for instant startup and for when the page runs without the server.
+let online=false,pushed=null,rev=0,busy=Promise.resolve();
 function load(){try{S.songs=JSON.parse(localStorage.getItem('cc.songs')||'null')||SAMPLES.slice()}catch(e){S.songs=SAMPLES.slice()}}
-function save(){try{localStorage.setItem('cc.songs',JSON.stringify(S.songs));localStorage.setItem('cc.cur',S.cur?.id||'')}catch(e){}}
+function save(){
+ const j=JSON.stringify(S.songs);
+ try{localStorage.setItem('cc.songs',j);localStorage.setItem('cc.cur',S.cur?.id||'')}catch(e){}
+ if(online&&j!==pushed){pushed=j;rev++;busy=busy.then(()=>push(j))}
+}
+async function push(j){
+ try{const r=await fetch('/api/songs',{method:'POST',headers:{'Content-Type':'application/json'},body:`{"songs":${j}}`});if(!r.ok)throw 0}
+ catch(e){pushed=null;$('findMsg').textContent='Couldn’t save your songs to disk. Is the server still running?';$('findMsg').className='msg err'}
+}
+async function pull(){
+ await busy;
+ const r0=rev;let list;
+ try{const r=await fetch('/api/songs');if(!r.ok)throw 0;list=(await r.json()).songs}catch(e){return}
+ if(rev!==r0)return; // songs changed here while the answer was on its way
+ online=true;
+ let first=false;try{first=!localStorage.getItem('cc.synced');localStorage.setItem('cc.synced','1')}catch(e){}
+ if(Array.isArray(list)){
+  pushed=JSON.stringify(list);
+  // a browser's first visit adds its own songs to the file; after that the file wins
+  const mine=first?S.songs.filter(s=>!list.some(x=>x.id===s.id)):[];
+  list=[...mine,...list];
+  if(JSON.stringify(list)!==JSON.stringify(S.songs)){
+   S.songs=list;
+   const c=S.songs.find(s=>s.id===S.cur?.id);
+   if(c&&c.text===S.cur.text)renderLib();else openSong((c||S.songs[0])?.id);
+  }
+ }
+ save();
+}
 function openSong(id){
  const s=S.songs.find(x=>x.id===id)||S.songs[0];if(!s){S.cur=null;renderChart();return}
  const p=parseChart(s.text);
@@ -498,8 +543,11 @@ function renderChart(){
    ${keys()?'':`<span class="step"><button data-k="-1" aria-label="Capo down">−</button><span>Capo ${capo()}</span><button data-k="1" aria-label="Capo up">+</button></span>`}
    <label class="tog"><input type="checkbox" id="auto" ${S.auto?'checked':''}>Auto-advance</label>
   </div></div>`;
- const note=s.notes?`<p class="note">${esc(s.notes)}</p>`:'';
- const body=s.sections.map(sec=>`<div class="sec">${sec.name?`<h4>${esc(sec.name)}</h4>`:''}${sec.lines.map(l=>{
+ const note=(s.notes?`<p class="note">${esc(s.notes)}</p>`:'')
+  +(s.gaps?`<p class="note gap"><b>Not confirmed:</b> ${esc(s.gaps)}</p>`:'')
+  +(s.sources?.some(okUrl)?`<p class="note">Sources: ${s.sources.filter(okUrl).map(x=>`<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.name)}</a>`).join(', ')}</p>`:'');
+ const unsure=new Set(s.unsure||[]);
+ const body=s.sections.map(sec=>`<div class="sec">${sec.name?`<h4>${esc(sec.name)}${unsure.has(sec.name)?'<span class="tag" title="Auto-detected or only partly readable in the source">unconfirmed</span>':''}</h4>`:''}${sec.lines.map(l=>{
   if(l.ly!=null)return `<div class="ln ly">${esc(l.ly)}</div>`;
   let out='',col=0;
   for(const t of l.ch){
@@ -603,7 +651,9 @@ $('pasteBtn').onclick=()=>{
  S.songs.unshift(s);save();openSong(s.id);$('pText').value='';$('pTitle').value='';$('pasteBox').open=false;
  $('findMsg').textContent='Added.';$('findMsg').className='msg';
 };
+/*<testable>*/
 const norm=s=>String(s||'').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu,' ').split(/\s+/).filter(Boolean).join(' ');
+/*</testable>*/
 function savedMatch(q){
  const n=norm(q);
  return S.songs.find(s=>{const t=norm(s.title),ta=norm(s.title+' '+s.artist);return t&&(n===t||n===ta||(t.length>=4&&n.includes(t)))});
@@ -621,9 +671,11 @@ async function findSong(q,fresh){
   const j=await r.json().catch(()=>({error:'The server sent back something unreadable.'}));
   if(j.error||!Array.isArray(j.sections)||!j.sections.length)throw new Error(j.error||'No chords came back for that song.');
   const conf=['high','medium','low'].includes(j.confidence)?j.confidence:'medium';
-  const lead=conf==='low'?'Low confidence: these chords are auto-detected or partly guessed. ':conf==='medium'?'Based on one source. ':'';
+  const lead=conf==='low'?'Low confidence: these chords are auto-detected, not from a hand-written sheet. ':conf==='medium'?'Based on one source. ':'';
   const s={id:'f'+Date.now(),title:String(j.title||q),artist:String(j.artist||''),key:String(j.key||''),capo:Math.max(0,Math.min(11,parseInt(j.capo)||0)),
-   notes:lead+String(j.notes||'')+' Chords found by Claude from web sources; double-check by ear.',text:fromLookup(j)};
+   notes:lead+String(j.notes||'')+' Chords found by Claude from web sources; double-check by ear.',text:fromLookup(j),
+   unsure:j.sections.filter(x=>x.unsure).map(x=>String(x.name||'Section')),gaps:String(j.gaps||''),
+   sources:(Array.isArray(j.sources)?j.sources:[]).filter(okUrl).map(x=>({name:String(x.name||x.url),url:String(x.url)}))};
   const same=norm(s.title+' '+s.artist);S.songs=S.songs.filter(x=>norm(x.title+' '+x.artist)!==same);
   S.songs.unshift(s);save();openSong(s.id);$('q').value='';
   msg.textContent=(j.cached?'Found it (from an earlier lookup). ':'Found it. ')+(conf==='low'?'Confidence is low, so check it by ear. ':'')+'Pick a chord or press Listen to start.';
@@ -645,6 +697,7 @@ fetch('/api/status').then(r=>r.json()).then(j=>{
 load();renderLib();
 let start=null;try{start=localStorage.getItem('cc.cur')}catch(e){}
 openSong(start||S.songs[0]?.id);draw();
+pull();addEventListener('focus',pull);
 }
 </script>
 </body>

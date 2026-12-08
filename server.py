@@ -1,7 +1,7 @@
 """Chord Coach local server.
 
-Serves the app (index.html) and one API route that asks Claude, with web
-search, for a song's chord chart. Run:  python server.py   then open
+Serves the app (index.html), keeps the song library in songs.json, and has
+one API route that asks Claude, with web search, for a song's chord chart. Run:  python server.py   then open
 http://localhost:8765
 
 Song lookup needs the `anthropic` package and an API key in
@@ -11,6 +11,7 @@ ANTHROPIC_API_KEY. Everything else in the app works without it.
 import json
 import os
 import re
+import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -53,44 +54,64 @@ def has_key() -> bool:
         return True
     return (Path.home() / ".config" / "anthropic").is_dir()
 
-PROMPT = """Find the guitar chords for this song: "{query}"
+PROMPT = """Find the chords for this song: "{query}"
+
+The person will practise from your chart by ear, against the recording. A
+chord that looks plausible but is not in the song costs them more than a gap
+does, so report only what a source shows and say plainly what you could not
+confirm.
 
 How to search:
-1. Search for "<title> <artist> chords". Look at Ultimate Guitar, E-Chords,
-   Songsterr and similar hand-written chord sheets first, and compare sources
-   so the chords, key and capo are right.
-2. If no hand-written sheet exists (common for electronic, hip-hop or very
-   new or obscure tracks), search Chordify directly
-   ("<title> <artist> chordify"). Chordify auto-detects chords for almost any
-   track, so it is the fallback before giving up. Key sites such as Tunebat or
-   Beatport can confirm the key but do not count as a chord source.
-3. Only answer with an error after trying both steps.
+1. Search for "<title> <artist> chords". Prefer hand-written sheets (Ultimate
+   Guitar, E-Chords, Songsterr and similar). Open the most promising pages
+   with web_fetch so you read the chart itself, not just a search snippet, and
+   compare sources.
+2. If no hand-written sheet exists (common for electronic, hip-hop, or very
+   new or obscure tracks), look for Chordify's auto-detected chords
+   ("<title> <artist> chordify"). Key sites such as Tunebat or Beatport can
+   confirm the key but are not a chord source.
+3. Answer with an error only after trying both steps.
+
+What goes in the chart:
+- Every chord must appear on a page you read for this song. Do not add,
+  complete or correct chords from music theory, from the key, or from memory.
+- Keep the source's own sections and their order. If the source gives a chord
+  loop with no section names, return one section named "Chords". Do not
+  invent an intro, outro, bridge or variation, and do not decide how often
+  something repeats unless the source says.
+- If sources disagree, use the best-supported version and describe the
+  difference in "gaps". Do not blend versions.
+- Set "unsure": true on a section whose chords come only from auto-detection,
+  or that you could read only in part.
+- A key with no chords is an error result, not a chart.
 
 Set "confidence": "high" when hand-written sheets agree, "medium" for one
-good source, "low" when the chords come only from Chordify's auto-detection
-or the structure is a guess. Say which source you used in "notes".
+good hand-written source, "low" when the chords come only from auto-detection.
 
 Answer with ONE JSON object and nothing else:
 {{
   "title": "song title",
   "artist": "artist",
-  "key": "key the chord shapes are written in, e.g. G",
+  "key": "key the chord shapes are written in, e.g. G; empty if no source gives it",
   "capo": 0,
   "sections": [
-    {{"name": "Intro", "lines": ["G D Em C"]}},
-    {{"name": "Verse", "lines": ["G D Em C", "G D C C"]}}
+    {{"name": "Intro", "lines": ["G D Em C"], "unsure": false}},
+    {{"name": "Verse", "lines": ["G D Em C", "G D C C"], "unsure": false}}
   ],
   "confidence": "high",
-  "notes": "one or two short sentences: source used, tuning, strumming tip"
+  "sources": [{{"name": "Ultimate Guitar", "url": "https://..."}}],
+  "gaps": "what the sources did not show, or disagree on; empty if nothing",
+  "notes": "one or two short sentences on tuning, strumming or feel, if a source gives them"
 }}
 
-Rules:
+Format:
 - Chords only. Do not include any lyrics.
 - One line per musical phrase, chords separated by spaces, in playing order.
-  Write repeats out in full rather than "x2".
+  Where the source shows a repeat, write it out in full rather than "x2".
 - Standard chord symbols only (G, Em, D/F#, Cadd9, Bm7, Asus4, F#m7b5 ...).
 - capo is a whole number; the chords are the shapes played with that capo.
-- If you cannot find the song, answer {{"error": "short reason"}}.
+- "sources" lists only the pages whose chords you used.
+- If you cannot find chords for the song, answer {{"error": "short reason"}}.
 """
 
 CACHE_FILE = ROOT / "lookups.json"
@@ -120,6 +141,35 @@ def find_chords(query: str, fresh: bool = False) -> dict:
     return result
 
 
+SONGS_FILE = ROOT / "songs.json"
+SONGS_LOCK = threading.Lock()
+
+
+def read_songs():
+    """The saved song library, or None if nothing has been saved yet."""
+    try:
+        songs = json.loads(SONGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return songs if isinstance(songs, list) else None
+
+
+def write_songs(songs) -> bool:
+    """Replace the saved library. Returns False if the list is malformed."""
+    ok = isinstance(songs, list) and all(
+        isinstance(s, dict) and isinstance(s.get("id"), str) and isinstance(s.get("text"), str)
+        for s in songs
+    )
+    if not ok:
+        return False
+    with SONGS_LOCK:
+        # write beside the file, then swap, so a crash can't leave half a file
+        tmp = SONGS_FILE.with_name(SONGS_FILE.name + ".tmp")
+        tmp.write_text(json.dumps(songs, indent=1), encoding="utf-8")
+        tmp.replace(SONGS_FILE)
+    return True
+
+
 def lookup(query: str) -> dict:
     if anthropic is None:
         return {"error": "Song lookup is off: run  pip install anthropic  and restart the server."}
@@ -128,7 +178,11 @@ def lookup(query: str) -> dict:
         return {"error": "Not signed in to the Claude API yet: run  ant auth login  in a terminal, or put an API key in .env, then try again."}
     client = anthropic.Anthropic()
     messages = [{"role": "user", "content": PROMPT.format(query=query)}]
-    tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": 10}]
+    tools = [
+        {"type": "web_search_20260209", "name": "web_search", "max_uses": 10},
+        # lets Claude open a chord page and read the chart itself
+        {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 5, "max_content_tokens": 20000},
+    ]
 
     # web search can pause a long turn; send it back to let Claude continue
     for _ in range(4):
@@ -149,7 +203,31 @@ def lookup(query: str) -> dict:
         return {"error": "Claude declined this request."}
 
     text = "".join(b.text for b in response.content if b.type == "text")
-    return parse_json(text)
+    return clean(parse_json(text))
+
+
+def clean(result: dict) -> dict:
+    """Put the answer's fields in the shapes the page expects."""
+    if result.get("error"):
+        return result
+    result["sections"] = [
+        {
+            "name": str(sec.get("name") or "Chords"),
+            "lines": [str(line) for line in sec["lines"]],
+            "unsure": bool(sec.get("unsure")),
+        }
+        for sec in result.get("sections") or []
+        if isinstance(sec, dict) and isinstance(sec.get("lines"), list)
+    ]
+    result["sources"] = [
+        {"name": str(src.get("name") or src["url"]), "url": src["url"]}
+        for src in result.get("sources") or []
+        if isinstance(src, dict)
+        and isinstance(src.get("url"), str)
+        and src["url"].startswith(("http://", "https://"))
+    ][:8]
+    result["gaps"] = str(result.get("gaps") or "")
+    return result
 
 
 def parse_json(text: str) -> dict:
@@ -212,15 +290,22 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == "/api/status":
             self.send_json(200, {"sdk": anthropic is not None, "key": has_key()})
             return
-        # never serve hidden files such as .env (holds the API key)
+        if self.path == "/api/songs":
+            self.send_json(200, {"songs": read_songs()})
+            return
+        # the page is one file; nothing else in the folder is served (not
+        # .env with the API key, nor the saved songs and lookups)
         path = self.path.split("?", 1)[0].split("#", 1)[0]
-        if any(part.startswith(".") for part in path.replace("\\", "/").split("/") if part):
+        if path not in ("/", "/index.html"):
             self.send_json(404, {"error": "not found"})
             return
         super().do_GET()
 
+    def do_HEAD(self):
+        self.send_error(404)
+
     def do_POST(self):
-        if self.path != "/api/find":
+        if self.path not in ("/api/find", "/api/songs"):
             self.send_json(404, {"error": "not found"})
             return
         # a JSON content type cannot be sent cross-site without permission
@@ -230,14 +315,25 @@ class Handler(SimpleHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 <= length <= 10_000:
+            limit = 5_000_000 if self.path == "/api/songs" else 10_000
+            if not 0 <= length <= limit:
                 raise ValueError("request too large")
             body = json.loads(self.rfile.read(length) or b"{}")
-            query = str(body.get("query", "")).strip()
-            fresh = bool(body.get("fresh"))
+            if not isinstance(body, dict):
+                raise ValueError("not an object")
         except (ValueError, json.JSONDecodeError):
             self.send_json(400, {"error": "Bad request."})
             return
+
+        if self.path == "/api/songs":
+            if write_songs(body.get("songs")):
+                self.send_json(200, {"ok": True})
+            else:
+                self.send_json(400, {"error": "Bad song list."})
+            return
+
+        query = str(body.get("query", "")).strip()
+        fresh = bool(body.get("fresh"))
         if not query:
             self.send_json(400, {"error": "Type a song name first."})
             return
